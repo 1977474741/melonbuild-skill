@@ -1,6 +1,8 @@
 ---
 name: melonbuild
-description: 把 Figma 设计稿变成可直接合进项目的生产级代码：组件化、状态合并、真实交互、语义化、像素级还原，同时尽量少耗 token、尽量快。用户给出 Figma 链接要转代码/生码/还原页面/实现设计稿，或要基于设计稿开发功能、拆组件、分析页面结构与交互流程时使用。依赖 melonbuild CLI（获取 AST）和本 skill 自带的 scripts/mb.mjs（按需查询 AST）。
+description: 把 Figma 设计稿变成可直接合进项目的生产级代码：组件化、状态合并、真实交互、语义化、像素级还原，同时尽量少耗 token、尽量快。用户给出 Figma 链接要转代码/生码/还原页面/实现设计稿，或要基于设计稿开发功能、拆组件、分析页面结构与交互流程时使用。依赖 MelonBuild 命令行工具 @melonbuild/cli（获取 AST）和本 skill 自带的 scripts/mb.mjs（按需查询 AST）。Use when the user shares a Figma link and wants it built as code, implemented as a page or component, or analyzed for structure and interactions.
+metadata:
+  version: 0.2.0
 ---
 
 # MelonBuild：把设计稿做成能上线的页面
@@ -19,6 +21,10 @@ MelonBuild 的 AST 和工具已经替你把设计稿整理好了：结构、样�
 
 `MB` 指本 skill 目录下的 `scripts/mb.mjs`（`node <skill目录>/scripts/mb.mjs`）。
 
+`melonbuild` 指 MelonBuild 命令行工具。准备阶段确认它是否可用；不可用时，下文所有 `melonbuild …` 命令一律改用 `npx -y @melonbuild/cli@0 …`，不需要全局安装。
+
+与用户沟通时使用用户的语言。
+
 ## 硬规则
 
 1. **不读 AST 原文件。** AST 动辄几百 KB，一律通过 `MB` 查询：先 `outline`，再按需 `show` / `diff`。
@@ -32,8 +38,8 @@ MelonBuild 的 AST 和工具已经替你把设计稿整理好了：结构、样�
 
 ### 1. 准备（并行做）
 
-- CLI：`melonbuild --version`；没装就告诉用户要全局安装 `melonbuild-cli`，用户同意后再装。
-- 登录：`melonbuild whoami --json`。退出码 2 表示未登录，请用户自己运行 `melonbuild login`（要在浏览器里确认），不要替用户操作。
+- CLI：`melonbuild --version`；找不到命令时改用 `npx -y @melonbuild/cli@0`（见上文），不要擅自全局安装。
+- 登录：`melonbuild whoami --json`。退出码 2 表示未登录，请用户自己在终端运行 `npx -y @melonbuild/cli@0 login`（要在浏览器里确认），不要替用户操作。
 - 已有项目：读 `package.json`、样式方案（Tailwind / CSS Modules / styled / Less…）、组件库、已有的 token 或主题文件、接口层和 mock 方案、组件和资源目录约定。
 - 新项目或空目录：先搭好骨架，默认 Vite + React + TypeScript + CSS Modules。安装依赖放到后台，和取数、规划同时进行，不要干等。
 

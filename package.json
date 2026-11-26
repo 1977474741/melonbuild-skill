@@ -1,13 +1,14 @@
 {
-  "name": "melonbuild-skill",
-  "version": "0.1.2",
-  "description": "MelonBuild skill：让 AI 编程工具把 Figma 设计稿做成可直接合进项目的生产级代码",
+  "name": "@melonbuild/create",
+  "version": "0.2.0",
+  "description": "Install the MelonBuild Skill into every AI coding agent on your computer: npm init @melonbuild",
   "type": "module",
   "bin": {
-    "melonbuild-skill": "bin/install.mjs"
+    "create": "bin/create.mjs"
   },
   "files": [
     "bin",
+    "src",
     "SKILL.md",
     "references",
     "scripts",
@@ -20,8 +21,13 @@
   "keywords": [
     "figma",
     "design-to-code",
-    "claude-code",
+    "agent-skills",
     "skill",
+    "claude-code",
+    "codex",
+    "cursor",
+    "qoder",
+    "trae",
     "melonbuild"
   ],
   "homepage": "https://www.melonbuild.com",
@@ -33,5 +39,8 @@
     "registry": "https://registry.npmjs.org/",
     "access": "public"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
 }
