@@ -2,7 +2,7 @@
 name: melonbuild
 description: 把 Figma 设计稿变成可直接合进项目的生产级代码：组件化、状态合并、真实交互、语义化、像素级还原，同时尽量少耗 token、尽量快。用户给出 Figma 链接要转代码/生码/还原页面/实现设计稿，或要基于设计稿开发功能、拆组件、分析页面结构与交互流程时使用。依赖 MelonBuild 命令行工具 @melonbuild/cli（获取 AST）和本 skill 自带的 scripts/mb.mjs（按需查询 AST）。Use when the user shares a Figma link and wants it built as code, implemented as a page or component, or analyzed for structure and interactions.
 metadata:
-  version: 0.2.0
+  version: 0.2.1
 ---
 
 # MelonBuild：把设计稿做成能上线的页面
@@ -33,6 +33,16 @@ MelonBuild 的 AST 和工具已经替你把设计稿整理好了：结构、样�
 4. **静态视觉以设计稿为准**：AST 写了什么就还原什么，设计稿里没有的视觉样式（圆角、阴影等）不凭空添加。字段怎么落 CSS 见 [references/fidelity.md](references/fidelity.md)；第一次写样式前读一遍。
 5. **代码由你逐个组件判断后手写。** 脚本只用来取数、查询、核对，不用脚本批量生成页面代码。
 6. **已有项目跟随项目，新项目用默认方案。** 已有项目：框架、样式方案、组件库、数据层与 mock 方案、目录结构、命名、lint 规则都以现状为准，项目没有的依赖不擅自引入，只改这次需要改的代码。新项目或空目录：用下文的默认方案。
+
+## 只要一份静态 HTML 时
+
+用户只要一个可直接打开的静态页面（演示、评审、对稿、落地页草稿），不需要接进项目、组件化或交互时，不走下面的工作流，直接生成：
+
+```bash
+melonbuild node-html "<Figma链接>" -q -o <文件名>.html --image-dir ./images
+```
+
+产物是样式内联的单个 HTML 文件，图片下载到 `--image-dir` 并改成相对路径。退出码含义同 `node-ast`；退出码 4 表示部分图片失败，重跑同一命令即可补下载。用户要的是能维护的代码时，仍然走下面的工作流。
 
 ## 工作流
 
