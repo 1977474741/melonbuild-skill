@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,rm,writeFile,chmod} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
+import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -90,7 +90,7 @@ test('the installed Skill points agents at @melonbuild/cli and carries its versi
   const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
   assert.match(skill,/^name: melonbuild$/m);
   assert.match(skill,new RegExp('^  version: '+pkg.version.replace(/\./g,'\\.')+'$','m'));
-  assert.match(skill,/npx -y @melonbuild\/cli@0/);
+  assert.match(skill,/npx -y @melonbuild\/cli@\^0\.1\.5/);
   assert.doesNotMatch(skill,/melonbuild-cli/);
 });
 
@@ -102,14 +102,49 @@ test('command line: --list, unknown agent, and a non-interactive install without
     const run=(...args)=>exec(process.execPath,[join(root,'bin/create.mjs'),...args],{cwd:s.cwd,env});
     const list=await run('--list');
     assert.match(list.stdout,/✓ claude-code/);assert.match(list.stdout,/  qoder /);
-    await assert.rejects(run('--agents','nope','-y','--no-login'),/Unknown agent id: nope/);
-    const out=await run('-y','--no-login');
+    await assert.rejects(run('--agents','nope','-y','--no-login','--no-playwright'),/Unknown agent id: nope/);
+    const out=await run('-y','--no-login','--no-playwright');
     assert.match(out.stdout,/Found 1 AI coding agent: Claude Code/);
     assert.match(out.stdout,/~\/\.claude\/skills\/melonbuild — installed/);
     assert.match(out.stdout,/~\/\.agents\/skills\/melonbuild — installed/);
     assert.ok(isOurs(join(s.home,'.claude/skills/melonbuild')));
-    const project=await run('--project','--agents','qoder','-y','--no-login');
+    const project=await run('--project','--agents','qoder','-y','--no-login','--no-playwright');
     assert.match(project.stdout,/project[/\\]\.qoder[/\\]skills[/\\]melonbuild — installed/);
     assert.ok(isOurs(join(s.cwd,'.qoder/skills/melonbuild')));
+  }finally{await s.cleanup();}
+});
+
+test('预装 Playwright 库：已有就跳过，没有就装进缓存目录，失败不报错',async()=>{
+  const {ensurePlaywright,playwrightCache}=await import('../src/install.mjs');
+  const s=await sandbox();
+  try {
+    const ctx={home:s.home,env:{},platform:process.platform,cwd:s.cwd};
+    const dir=playwrightCache(ctx);
+    assert.equal(dir,join(s.home,'.cache','melonbuild','playwright'));
+    assert.equal(ensurePlaywright(ctx,()=>false),'failed');
+    const fake=d=>{mkdirSync(join(d,'node_modules','playwright-core'),{recursive:true});
+      writeFileSync(join(d,'node_modules','playwright-core','package.json'),'{"name":"playwright-core","main":"index.js"}');
+      writeFileSync(join(d,'node_modules','playwright-core','index.js'),'');return true;};
+    assert.equal(ensurePlaywright(ctx,fake),'installed');
+    assert.equal(ensurePlaywright(ctx,()=>{throw new Error('不应再装');}),'ready');
+  }finally{await s.cleanup();}
+});
+
+test('playwright 命令能找到就用它所属的包；不是 npm 包的同名命令跳过',async()=>{
+  const {findPlaywright}=await import('../scripts/render-check.mjs');
+  const {symlinkSync}=await import('node:fs');
+  const s=await sandbox();
+  try {
+    const env={PATH:join(s.home,'bin'),XDG_CACHE_HOME:join(s.home,'none')};
+    mkdirSync(join(s.home,'bin'));
+    // 同名但不是 npm 包（例如 Python 版）
+    mkdirSync(join(s.home,'py'));writeFileSync(join(s.home,'py','playwright'),'#!/usr/bin/env python3');
+    symlinkSync(join(s.home,'py','playwright'),join(s.home,'bin','playwright'));
+    assert.equal(findPlaywright(s.cwd,env,join(s.home,'none')),null);
+    // npm 全局安装：bin 指向包里的 cli.js
+    const pkg=join(s.home,'lib','node_modules','playwright-core');
+    mkdirSync(pkg,{recursive:true});writeFileSync(join(pkg,'package.json'),'{"name":"playwright-core"}');writeFileSync(join(pkg,'cli.js'),'');
+    symlinkSync(join(pkg,'cli.js'),join(s.home,'bin','playwright-core'));
+    assert.equal(findPlaywright(s.cwd,env,join(s.home,'none')),pkg);
   }finally{await s.cleanup();}
 });

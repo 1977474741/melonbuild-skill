@@ -1,5 +1,7 @@
-import {cpSync,existsSync,mkdirSync,readdirSync,readFileSync,rmSync,statSync} from 'node:fs';
+import {cpSync,existsSync,mkdirSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {delimiter,dirname,join,resolve} from 'node:path';
+import {findPlaywright,playwrightCache as cacheOf} from '../scripts/render-check.mjs';
+import {spawnSync} from 'node:child_process';
 import {AGENTS,SHARED} from './agents.mjs';
 
 export const SKILL_NAME='melonbuild';
@@ -113,4 +115,23 @@ export function uninstall(ctx,{project=false}={}) {
     if(isOurs(dest)){rmSync(dest,{recursive:true,force:true});removed.push(dest);}
   }
   return removed;
+}
+
+/**
+ * check 要用 Playwright 的库。本机已有（`playwright` 命令能找到）就直接用，没有才装进我们的缓存目录：
+ * 库约 14 MB，安装 Skill 时顺手装好。Chromium 内核约 100 MB，不在这里下载：
+ * 运行 check 时优先用本机的 Chrome / Edge，都没有才下载无界面版。
+ */
+export function playwrightCache(ctx){return cacheOf(ctx.env,ctx.home,ctx.platform);}
+const npmInstall=dir=>spawnSync(process.platform==='win32'?'npm.cmd':'npm',['install','--no-audit','--no-fund','--loglevel=error','--prefix',dir,'playwright-core@1'],
+  {stdio:['ignore','ignore','inherit'],shell:process.platform==='win32'}).status===0;
+/** @returns {'ready'|'installed'|'failed'} */
+export function ensurePlaywright(ctx,run=npmInstall,onInstall=()=>{}){
+  if(findPlaywright(ctx.cwd,ctx.env,playwrightCache(ctx)))return 'ready';
+  const dir=playwrightCache(ctx);
+  onInstall(dir);
+  mkdirSync(dir,{recursive:true});
+  const pkg=join(dir,'package.json');
+  if(!existsSync(pkg))writeFileSync(pkg,'{"private":true}\n');
+  return run(dir)&&existsSync(join(dir,'node_modules','playwright-core','package.json'))?'installed':'failed';
 }

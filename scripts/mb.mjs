@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // MelonBuild AST query tool: read the AST in small, targeted slices instead of loading it whole.
 // Zero dependencies. Node >= 18.
-import {readFileSync,readdirSync,statSync,renameSync,existsSync,writeFileSync,unlinkSync} from 'node:fs';
+import {readFileSync,readdirSync,statSync,writeFileSync,unlinkSync,realpathSync,mkdirSync,existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {join,basename,extname} from 'node:path';
+import {join,basename,extname,resolve} from 'node:path';
+import {expandTree} from './expand.mjs';
+import {renderCheck,warmup,cacheRoot,contactSheet} from './render-check.mjs';
 
 const USAGE=`mb.mjs <command> <ast.json> [args]
 
@@ -14,16 +16,30 @@ const USAGE=`mb.mjs <command> <ast.json> [args]
                                        share one styles block; --expand inlines component refs
   diff     <ast> <idA> <idB>           what changes from A to B (state merging)
   texts    <ast> [id]                  all text content (deduped)
-  check    <ast> <dir...> [--unit id]  texts / images missing from generated code
-  assets   <ast> [--apply]             flag plain-shape SVGs (→ CSS); for files from older CLIs
-                                       also rename hashed names, merge duplicates, repair SVGs
+  check    <ast> --routes <file> [--unit id] [--report <file>]
+                                       deterministic only: broken images, page errors, the routes file's flows
+                                       (interaction steps) and widths (overflow); screenshots each unit next to
+                                       its preview frame for you to compare with the design
+  images   <ast> [id...] [--sheet <png>]  node → image file; --sheet also saves one picture of all those images
   subset   <ast> <id...> -o <out>      keep only these units (+ the templates and styles they use);
                                        then: melonbuild download-images <out> --image-dir … --output …
-  prune    <ast> <code-dir...> [--apply]  delete downloaded images the code never references
+  workdir  [project-dir]               (no AST) print this project's work dir (global cache, not in the project)
+  warmup   [project-dir]               (no AST) prepare Playwright + a browser for check; run in the background
+  prune    <ast> <code-dir...> [--apply]  列出代码未引用的已下载素材；加 --apply 删除
 
 path = <id or template>/<childIndex>/... e.g. 12:34/0/2`;
 
+/** 每个项目一个目录：<全局缓存>/projects/<项目目录名>-<路径哈希>，同名项目互不覆盖 */
+function workdir(project){
+  let abs=resolve(project);try{abs=realpathSync(abs);}catch{}
+  const dir=join(cacheRoot(),'projects',basename(abs).replace(/[^\w.-]+/g,'_').slice(0,40)+'-'+createHash('sha1').update(abs).digest('hex').slice(0,8));
+  mkdirSync(dir,{recursive:true});return dir;
+}
 const [cmd,file,...rest]=process.argv.slice(2);
+// warmup 不读 AST：生码一开始就在后台跑，准备 check 要用的 Playwright 库和浏览器
+if(cmd==='warmup'){await warmup(file&&!file.startsWith('-')?file:'.');process.exit(0);}
+// workdir 不读 AST：本项目在全局缓存目录下的工作目录（AST、帧图、检查清单都放这里，不进项目）
+if(cmd==='workdir'){console.log(workdir(file&&!file.startsWith('-')?file:'.'));process.exit(0);}
 const wantsHelp=[cmd,file,...rest].some(a=>a==='-h'||a==='--help');
 if(!cmd||!file||wantsHelp){console.log(USAGE);process.exit(cmd?0:1);}
 const ast=JSON.parse(readFileSync(file,'utf8'));
@@ -69,6 +85,10 @@ function envOf(ref,outer={}){
 }
 const bind=(v,env)=>v&&typeof v==='object'&&typeof v.$param==='string'&&env&&v.$param in env?env[v.$param]:v;
 const imgName=s=>{const m=String(s).match(/url\(([^)]+)\)/);return basename((m?m[1]:String(s)).replace(/["']/g,''));};
+const rootHint=(n,key)=>{
+  const override=n.nodeHints?.['.'];
+  return Object.hasOwn(override??{},key)?override[key]:T[n.t]?.body?.[key];
+};
 
 // walk every concrete node; refs are visited as refs, template bodies are walked separately
 function walk(list,fn,depth=0,parent=null){for(const n of list){if(fn(n,depth,parent)===false)continue;walk(kids(n),fn,depth+1,n);}}
@@ -81,10 +101,11 @@ function expandedSize(name){if(sizeMemo.has(name))return sizeMemo.get(name);size
 const byId=new Map();
 walk(ast.nodes,n=>{if(n.id!==undefined&&!byId.has(String(n.id)))byId.set(String(n.id),n);});
 for(const [,b] of bodies())walk([b],n=>{if(n.id!==undefined&&!byId.has(String(n.id)))byId.set(String(n.id),n);});
-function locate(spec){
+function locate(spec,expanded=false){
   const [head,...steps]=spec.split('/');
   let n=byId.get(head)??byId.get(head.replace('-',':'))??(T[head]?{...T[head].body,__template:head}:null);
   if(!n)throw new Error('not found: '+head);
+  if(expanded&&steps.length)n=expandTree(n,T,T[n.__template]?.params,Boolean(n.__template));
   for(const s of steps){
     const list=isRef(n)&&!kids(n).length?[T[n.t]?.body]:kids(n);
     n=list[Number(s)];if(!n)throw new Error('bad path step '+s+' in '+spec);
@@ -96,7 +117,7 @@ function locate(spec){
 function attrLine(n,env){
   const parts=[];const v=k=>bind(n[k],env);
   for(const k of Object.keys(n)){
-    if(['tag','t','id','name','children','text','args','__template','__path'].includes(k))continue;
+    if(['tag','t','id','name','children','text','args','nodeHints','__template','__path'].includes(k))continue;
     if(k==='width'&&'height' in n){parts.push(val(v('width'))+'x'+val(v('height')));continue;}
     if(k==='height'&&'width' in n)continue;
     const x=v(k);if(x===null||x===undefined)continue; // param resolved to "absent"
@@ -109,47 +130,36 @@ function show(targets,maxDepth,expand){
   const note=v=>{if(typeof v==='string'&&v in G)usedStyles.add(v);};
   for(const {spec,root} of targets){
     const lines=[];
-    // extra：展开模板多出来的缩进层数，不占 --depth 的预算
-    (function rec(n,d,path,env,extra=0){
+    (function rec(n,d,path,env){
       const pad='  '.repeat(d);
       if(isRef(n)&&/^T\d/.test(n.t)&&!kids(n).length&&T[n.t]?.body&&!T[n.t].params){
         // tiny compression templates: inline them instead of making the reader look them up
-        return rec({...T[n.t].body,...(n.id!==undefined?{id:n.id}:{})},d,path,env,extra);
+        return rec(expandTree(n,T,env),d,path,env);
       }
       if(isRef(n)){
         const args=Object.entries(n.args||{}).map(([k,v])=>{v=bind(v,env);note(v);return k+'='+(v===null||v===undefined?'∅':val(v));}).join(' ');
-        if(expand&&T[n.t]?.body&&!/^S/.test(n.t)&&d-extra<maxDepth){
-          lines.push(pad+'<'+n.t+(n.id!==undefined?' #'+n.id:'')+(args?' '+args:'')+'> expanded  ['+path+']');
-          const inner=envOf(n,env);
-          for(const v of Object.values(inner))note(v);
-          // slot contents are placed where <slotN/> sits in the body
-          const slots=Object.fromEntries(kids(n).map(s=>[s.tag,kids(s)]));
-          return rec({...T[n.t].body,__slots:slots},d+1,path,inner,extra+1);
-        }
         usedTemplates.add(n.t);
-        lines.push(pad+'<'+n.t+(n.id!==undefined?' #'+n.id:'')+(args?' '+args:'')+(kids(n).length?'>':' />')+'  ['+path+']');
-        if(kids(n).length&&d-extra<maxDepth)kids(n).forEach((c,i)=>rec(c,d+1,path+'/'+i,env,extra));
+        const name=rootHint(n,'name');
+        const heading=name&&!AUTO.test(name)?' "'+short(name,40)+'"':'';
+        lines.push(pad+'<'+n.t+(n.id!==undefined?' #'+n.id:'')+heading+(args?' '+args:'')+(kids(n).length?'>':' />')+'  ['+path+']');
+        if(kids(n).length&&d<maxDepth)kids(n).forEach((c,i)=>rec(c,d+1,path+'/'+i,env));
         return;
       }
-      if(/^slot\d+$/.test(n.tag||'')&&!kids(n).length&&env&&env.__slots?.[n.tag]){
-        lines.push(pad+'<'+n.tag+'> (filled)');env.__slots[n.tag].forEach((c,i)=>rec(c,d+1,path+'/'+i,env,extra));return;
-      }
-      if(n.__slots)env={...env,__slots:n.__slots};
       for(const k of Object.keys(n))note(bind(n[k],env));
       // TEXT 的图层名多半是内容的旧副本（实例改过文字、图层名还是主组件里的），只会误导；有内容就只给内容
-      const named=n.name&&!AUTO.test(n.name)&&!(n.tag==='TEXT'&&n.text!==undefined);
+      const named=n.name&&!AUTO.test(n.name)&&!(n.tag==='TEXT'&&String(n.text??'')===n.name);
       const head=(n.tag||'?')+(n.id!==undefined?' #'+n.id:'')+(named?' "'+short(n.name,40)+'"':'');
       const tv=bind(n.text,env);
       // 文案原样完整给出（换行写成 \n）：要逐字写进代码，截断只会写错或逼着再查一次
       const fullText=t=>String(t).replace(/\r?\n|\u2028/g,'\\n');
       const text=n.text!==undefined?'  ⟨'+(tv&&typeof tv==='object'?val(tv):fullText(tv??'∅'))+'⟩':'';
-      const a=attrLine(Object.fromEntries(Object.entries(n).filter(([k])=>k!=='__slots')),env);
+      const a=attrLine(n,env);
       lines.push(pad+head+(a?' '+a:'')+text);
       const c=kids(n);
       if(!c.length)return;
-      if(d-extra>=maxDepth){lines.push(pad+'  … '+c.length+' children / '+c.reduce((s,x)=>s+count(x),0)+' nodes  → show '+path+' ');return;}
-      c.forEach((x,i)=>rec(x,d+1,path+'/'+i,env,extra));
-    })(root,0,spec,{});
+      if(d>=maxDepth){lines.push(pad+'  … '+c.length+' children / '+c.reduce((s,x)=>s+count(x),0)+' nodes  → show '+path+(expand?' --expand':''));return;}
+      c.forEach((x,i)=>rec(x,d+1,path+'/'+i,env));
+    })(expand?expandTree(root,T,T[root.__template]?.params,Boolean(root.__template)):root,0,spec,{});
     // template header when showing a template
     if(root.__template){
       const t=T[root.__template];
@@ -159,7 +169,7 @@ function show(targets,maxDepth,expand){
       for(const v of [...Object.values(t.params||{}),...Object.values(t.variants||{}).flatMap(Object.values)])note(v);
       lines.unshift('template '+root.__template+' '+meta.join(' '));
     }
-    if(isRef(root))lines.push('  (instance of '+root.t+': show '+root.t+' for its body; only args/slots differ per instance)');
+    if(isRef(root)&&!expand)lines.push('  (instance of '+root.t+': show '+root.t+' for its body; use --expand for instance styles and layer names)');
     if(targets.length>1)console.log('=== '+spec);
     console.log(lines.join('\n'));
   }
@@ -221,7 +231,7 @@ function texts(n,acc=[],env={}){
 }
 // expand a ref one level for similarity purposes (shell template + slot contents)
 const flatRef=n=>isRef(n)?{tag:'REF',name:n.t,children:[T[n.t]?.body,...kids(n).flatMap(kids)].filter(Boolean)}:n;
-const statePrefix=n=>{const nm=String((isRef(n)?T[n.t]?.body?.name:n.name)||'');const m=nm.match(/^(.{2,20}?)\s*[-_—–·|｜/]\s*\S/);return m&&!AUTO.test(m[1])?m[1].replace(/页$/,'').trim():null;};
+const statePrefix=n=>{const nm=String((isRef(n)?rootHint(n,'name'):n.name)||'');const m=nm.match(/^(.{2,20}?)\s*[-_—–·|｜/]\s*\S/);return m&&!AUTO.test(m[1])?m[1].replace(/页$/,'').trim():null;};
 function clusters(list){
   const bags=list.map(u=>bag(flatRef(u))),parent=list.map((_,i)=>i),near=list.map(()=>null);
   const find=i=>parent[i]===i?i:(parent[i]=find(parent[i]));
@@ -241,7 +251,7 @@ function clusters(list){
 }
 const AUTO=/^(Frame|Group|Rectangle|Vector|Ellipse|Line|Union|Subtract|image|Mask group)\b[\s\d]*$/i;
 function label(n){
-  const nm=isRef(n)?T[n.t]?.body?.name:n.name;
+  const nm=isRef(n)?rootHint(n,'name'):n.name;
   if(nm&&!AUTO.test(nm))return nm;
   const tx=texts(n)[0];if(tx)return '⟨'+tx+'⟩';
   const src=JSON.stringify(isRef(n)?T[n.t]?.body:n).match(/([^"/\\]+)\.svg/);return src?src[1]+'.svg':nm||'';
@@ -249,53 +259,8 @@ function label(n){
 function skeleton(n){if(!n)return '';if(isRef(n))return n.t;return (n.tag||'')+'('+kids(n).map(skeleton).join(',')+')';}
 
 
-// ---------- canvas regions ----------
-// 画板上常见的组织方式：大块背景圈出一个分区，分区里的大标题是分区名，小标题领着一排屏幕。
-// 背景外面的屏幕通常是旧稿、备选方案或附件。
-const xy=n=>{const p=n?.canvasXY;return p&&typeof p.x==='number'?p:null;};
-function canvasRegions(board,screens){
-  const kids=kids0(board);
-  const area=n=>{const d=dim(n);return (d.width||0)*(d.height||0);};
-  const screenArea=Math.max(...screens.map(area).filter(Boolean),1);
-  const box=n=>{const p=xy(n),d=dim(n);return p&&d.width&&d.height?{x:p.x,y:p.y,w:d.width,h:d.height}:null;};
-  const inside=(p,b)=>p&&p.x>=b.x&&p.x<b.x+b.w&&p.y>=b.y&&p.y<b.y+b.h;
-  const backs=kids.filter(n=>!isRef(n)&&!kids0(n).length&&n.tag!=='TEXT'&&area(n)>=screenArea*4).map(box).filter(Boolean)
-    .filter(b=>screens.filter(u=>inside(xy(u),b)).length>=2);
-  const titles=kids.filter(n=>!isRef(n)&&n.tag==='TEXT'&&xy(n)).map(n=>({text:String(n.text??n.name??''),...xy(n),size:dim(n).height||0}));
-  if(!backs.length&&!titles.length)return null;
-  return u=>{
-    const p=xy(u);if(!p)return {region:null,row:null};
-    const back=backs.filter(b=>inside(p,b)).sort((a,b)=>a.w*a.h-b.w*b.h)[0];
-    if(backs.length&&!back)return {region:'⚠ 不在任何分区里（可能是旧稿、备选方案或附件，列给用户确认是否需要）',row:null};
-    const own=titles.filter(t=>!back||inside(t,back));
-    const head=[...own].sort((a,b)=>b.size-a.size||a.y-b.y)[0];
-    const above=own.filter(t=>t!==head&&t.y<=p.y).sort((a,b)=>b.y-a.y||Math.abs(a.x-p.x)-Math.abs(b.x-p.x))[0];
-    return {region:head?.text??(back?'(未命名分区)':null),row:above?.text??null};
-  };
-}
-const kids0=n=>Array.isArray(n?.children)?n.children:[];
 
-// 宿主外观：手机状态栏、小程序胶囊、浏览器栏、Home Indicator……属于运行环境，不属于页面
-const HOST=/状态栏|status ?bar|home ?indicator|胶囊|小程序|capsule|safari|toolbar|刘海|notch|navigation bar\/system|system\/|^9:41/i;
-function hostChrome(){
-  const out=new Map();
-  for(const [k,t] of Object.entries(T)){
-    const nm=String(t.body?.name??''),tx=texts(t.body);
-    // 名字点明是系统外观，或者全部文案都是时间、电量、运营商这类状态栏内容（含页面标题的导航栏不算）
-    const statusOnly=tx.length>0&&tx.every(x=>/^\d{1,2}:\d{2}( ?[AP]M)?$|^\d{1,3}%$|^(sketch|carrier|中国移动|中国联通|中国电信|5G|4G|LTE|wi-?fi)$/i.test(x.trim()));
-    if(HOST.test(nm)||statusOnly)out.set(k,nm||label(t.body));
-  }
-  return out;
-}
 
-// 同一状态组里选基准帧：与组内其它帧平均最相似的那个；结构差太多的单独看
-function baseOf(members){
-  const bags=members.map(u=>bag(flatRef(u)));
-  const sim=(i,j)=>jaccard(bags[i],bags[j]);
-  let best=0,bestScore=-1;
-  members.forEach((_,i)=>{const sc=members.reduce((t,_,j)=>t+(i===j?0:sim(i,j)),0)/Math.max(1,members.length-1);if(sc>bestScore){best=i;bestScore=sc;}});
-  return {base:members[best],scores:members.map((_,i)=>i===best?1:sim(best,i))};
-}
 
 function outline(){
   const section=opt('--section');
@@ -317,8 +282,8 @@ function outline(){
   const allScreens=[...byGroup.values()].flatMap(g=>g.list).filter(u=>!isNote(u)&&count(u)>12);
   // global clustering so states split across sections still group together
   const {groups,near}=clusters(allScreens);
-  const gOf=new Map();let gi=0;const summary=[];
-  for(const idxs of groups)if(idxs.length>1){gi++;for(const i of idxs)gOf.set(allScreens[i],gi);summary.push('g'+gi+': '+idxs.map(i=>A(allScreens[i])).join(' '));}
+  const gOf=new Map();let gi=0;
+  for(const idxs of groups)if(idxs.length>1){gi++;for(const i of idxs)gOf.set(allScreens[i],gi);}
   const nearOf=new Map(allScreens.map((u,i)=>[u,near[i]&&!gOf.has(u)?allScreens[near[i][0]]:null]));
   // distinctive texts: drop those present in many screens (nav, headers)
   const big=allScreens.filter(u=>count(u)>100);
@@ -327,10 +292,7 @@ function outline(){
   const line=u=>{const d=dim(u);
     const tx=[...new Set(texts(u))].filter(t=>(df.get(t)||0)<common).slice(0,5).map(s=>short(s,20)).join(' | ');
     return `${gOf.has(u)?'≈g'+gOf.get(u)+' ':''}${A(u)} ${isRef(u)?'<'+u.t+'> ':''}"${short(label(u),30)}" ${wh(d)} n=${count(u)}${tx?'  '+tx:''}${nearOf.get(u)?'  ~'+A(nearOf.get(u)):''}`;};
-  const board=ast.nodes.length===1&&!isRef(ast.nodes[0])&&['SECTION','CANVAS'].includes(ast.nodes[0].tag)?ast.nodes[0]:null;
-  const where=board?canvasRegions(board,allScreens):null;
-  const host=hostChrome();
-  console.log('\nunits (n=nodes; ≈gN = same screen in different states, build once; ~id = partly similar):');
+  console.log('\nunits (n=nodes; ≈gN = similar frames; ~id = partly similar):');
   const printList=(list,pad)=>{
     const notes=list.filter(isNote);
     const screens=list.filter(u=>allScreens.includes(u)),small=list.filter(u=>!isNote(u)&&!allScreens.includes(u));
@@ -342,15 +304,7 @@ function outline(){
     const ann=notes.filter(n=>!(txt(n).length<=10&&!/[，。,.:：；;!?！？]/.test(txt(n))));
     if(ann.length)console.log(pad+'notes (requirements): '+ann.map(n=>'"'+short(txt(n),all?400:90)+'"').join(' ; '));
   };
-  if(where){
-    // 按画布分区与行标题组织：设计师就是这样告诉你「哪些是同一页、哪套是正式稿」的
-    const groups=new Map();
-    for(const u of kids0(board)){const {region,row}=where(u);const k=region??'(未归入分区)';if(!groups.has(k))groups.set(k,new Map());
-      const rows=groups.get(k);const r=row??'';if(!rows.has(r))rows.set(r,[]);rows.get(r).push(u);}
-    const order=[...groups.keys()].sort((a,b)=>(a.startsWith('⚠')?1:0)-(b.startsWith('⚠')?1:0));
-    for(const k of order){console.log('REGION '+k);for(const [row,list] of groups.get(k)){if(row)console.log('  ['+row+']');printList(list.filter(u=>!(isNote(u)&&String(u.text??'').length<=10)),row?'    ':'  ');}}
-    for(const [gid,{group,list}] of byGroup)if(group&&group!==board){console.log(`SECTION ${A(group)} "${short(group.name||'',50)}" ${list.length} units`);printList(list,'  ');}
-  }else for(const [gid,{group,list}] of byGroup){
+  for(const {group,list} of byGroup.values()){
     console.log(group?`SECTION ${A(group)} "${short(group.name||'',50)}" ${list.length} units`:'(root)');
     printList(list,'  ');
     const txt=n=>String(n.text??n.name??'');
@@ -358,26 +312,10 @@ function outline(){
     if(titles.length)console.log('  titles: '+titles.map(n=>'"'+txt(n)+'"').join(' ; '));
   }
   if(gi){
-    console.log('\nstate groups (base = 写组件时作为基准的帧；其它帧用 diff 对比基准，similarity<0.3 的结构差异大，单独 show):');
+    console.log('\nsame screen (结构相近或同名前缀的帧，可能是同一界面的不同状态；用 diff 看差异):');
     let g=0;
-    for(const idxs of groups)if(idxs.length>1){g++;
-      const members=idxs.map(i=>allScreens[i]);const {base,scores}=baseOf(members);
-      const stray=u=>where&&where(u).region?.startsWith('⚠')?' ⚠分区外':'';
-      console.log(`  g${g} base=${A(base)} "${short(label(base),24)}"${stray(base)}`);
-      const others=members.filter(u=>u!==base).sort((a,b)=>scores[members.indexOf(b)]-scores[members.indexOf(a)]);
-      const fmt=u=>`${A(u)} "${short(label(u),16)}" ${scores[members.indexOf(u)].toFixed(2)}${stray(u)}`;
-      const near=others.filter(u=>scores[members.indexOf(u)]>=0.3),far=others.filter(u=>scores[members.indexOf(u)]<0.3);
-      if(near.length)console.log('     diff 对比: '+near.map(fmt).join(' ; '));
-      if(far.length)console.log('     单独 show: '+far.map(fmt).join(' ; '));
-    }
+    for(const idxs of groups)if(idxs.length>1){g++;console.log(`  g${g}: `+idxs.map(i=>`${A(allScreens[i])} "${short(label(allScreens[i]),24)}"`).join(' ; '));}
   }
-  // 不是模板的宿主外观图层（小程序胶囊、Home Indicator……），按名字列出
-  const hostNodes=new Map();
-  const scan=n=>{if(!n||typeof n!=='object')return;if(isRef(n)){kids0(n).forEach(scan);return;}
-    if(n.name&&HOST.test(n.name))hostNodes.set(n.name,(hostNodes.get(n.name)||0)+1);else kids0(n).forEach(scan);};
-  ast.nodes.forEach(scan);for(const [k,t] of Object.entries(T))if(!host.has(k))scan(t.body);
-  if(host.size||hostNodes.size)console.log('\nhost chrome (运行环境的外观：照设计稿实现，单独封装成宿主外观组件、和页面内容分开；check 会忽略模板里的文案): '+
-    [...[...host].map(([k,n])=>`${k} "${short(n,24)}"`),...[...hostNodes].map(([n,c])=>`"${short(n,24)}"${c>1?'×'+c:''}`)].join(', '));
 
   // components: rank by uses × size, the reuse value
   const comps=Object.entries(T).filter(([k])=>!/^T\d/.test(k)).map(([k,t])=>({k,t,n:expandedSize(k)}));
@@ -394,14 +332,14 @@ function outline(){
     const sk=new Map();
     for(const {k,t} of comps){const s=skeleton(t.body);if(s.length<12)continue;if(!sk.has(s))sk.set(s,[]);sk.get(s).push(k);}
     const merges=[...sk.values()].filter(v=>v.length>1);
-    if(merges.length)console.log('\nsame skeleton, different values (likely one component with props/variants):\n  '+merges.map(v=>v.join('≈')).join('  '));
-    // 同名但结构不同的模板：同一个组件被画了好几版。以使用最多的为准，其余用 diff 看差异再决定做成变体还是忽略
+    if(merges.length)console.log('\nsame skeleton, different values:\n  '+merges.map(v=>v.join('≈')).join('  '));
+    // 同名模板按引用次数列出。
     const byName=new Map();
-    for(const {k,t,n} of comps){const nm=String(t.body?.name??'');if(!nm||AUTO.test(nm)||n<8||host.has(k))continue;if(!byName.has(nm))byName.set(nm,[]);byName.get(nm).push({k,uses:t.uses??1});}
+    for(const {k,t,n} of comps){const nm=String(t.body?.name??'');if(!nm||AUTO.test(nm)||n<8)continue;if(!byName.has(nm))byName.set(nm,[]);byName.get(nm).push({k,uses:t.uses??1});}
     const variants=[...byName].filter(([,v])=>v.length>1);
     if(variants.length){
-      console.log('\nsame name, drawn differently (one component drawn several ways; implement every version as a variant; diff <base> <other> to see what differs):');
-      for(const [nm,v] of variants){v.sort((a,b)=>b.uses-a.uses);console.log(`  "${short(nm,20)}": base=${v[0].k}×${v[0].uses}  others: ${v.slice(1).map(x=>x.k+'×'+x.uses).join(' ')}`);}
+      console.log('\nsame name, drawn differently (同名组件画了几版；diff <A> <B> 看差异):');
+      for(const [nm,v] of variants){v.sort((a,b)=>b.uses-a.uses);console.log(`  "${short(nm,20)}": ${v.map(x=>x.k+'×'+x.uses).join(' ')}`);}
     }
   }
 }
@@ -502,32 +440,19 @@ function diff(aSpec,bSpec){
 }
 
 // ---------- check ----------
-function check(dirs){
-  const units=[];let i;while((i=dirs.indexOf('--unit'))>=0){units.push(dirs[i+1]);dirs.splice(i,2);}
-  const roots=units.length?units.map(locate):ast.nodes;
-  // templates reachable from the chosen roots
-  const used=new Set();const visit=n=>{if(!n)return;if(isRef(n)&&!used.has(n.t)){used.add(n.t);visit(T[n.t]?.body);}kids(n).forEach(visit);};roots.forEach(visit);
-  const host=hostChrome();
-  const hostTexts=new Set([...host.keys()].flatMap(k=>texts(T[k].body)));
-  const allTexts=new Set(texts({children:roots,tag:'ROOT'}).filter(t=>!hostTexts.has(t)));
-  const images=new Set();
-  const keys=new Set();const src0=JSON.stringify({n:roots,t:[...used].map(k=>T[k])});
-  for(const m of src0.matchAll(/"([A-Za-z]+_?[A-Za-z0-9]+)"/g))if(m[1] in G)keys.add(m[1]);
-  const src=src0+JSON.stringify([...keys].map(k=>G[k]));
-  for(const m of src.matchAll(/[^"(/\\]+\.(?:svg|png|jpe?g|webp|gif)\b/gi))images.add(m[0]);
-  let code='';const exts=new Set(['.js','.jsx','.ts','.tsx','.vue','.svelte','.html','.css','.scss','.less','.json','.md','.mjs']);
-  const rd=p=>{let s;try{s=statSync(p);}catch{return;}
-    if(s.isDirectory()){if(/^(node_modules|\.git|dist|build|\.next|\.melonbuild)$/.test(basename(p)))return;for(const f of readdirSync(p))rd(join(p,f));}
-    else if(exts.has(extname(p))&&s.size<2e6)code+=readFileSync(p,'utf8')+'\n';};
-  for(const d of dirs.length?dirs:['.'])rd(d);
-  const flat=code.replace(/\s+/g,' ');
-  const missT=[...allTexts].filter(t=>t.length>1&&!flat.includes(t.replace(/\s+/g,' ')));
-  const missI=[...images].filter(i=>!code.includes(i)&&!code.includes(i.replace(/;/g,'_')));
-  console.log(`texts: ${allTexts.size-missT.length}/${allTexts.size} found in code; images: ${images.size-missI.length}/${images.size} referenced`);
-  if(missT.length)console.log('missing texts:\n  '+missT.slice(0,60).map(t=>short(t,80)).join('\n  ')+(missT.length>60?'\n  … +'+(missT.length-60):''));
-  if(missI.length)console.log('unreferenced images:\n  '+missI.slice(0,40).join('\n  ')+(missI.length>40?'\n  … +'+(missI.length-40):''));
+async function check() {
+  const routes = opt('--routes');
+  const project = opt('--project', '.');
+  const report = opt('--report');
+  if (!routes || routes.startsWith('--')) throw new Error('provide --routes <单元 → 地址清单>');
+  const selected = [];
+  while (rest.includes('--unit')) selected.push(opt('--unit'));
+  if (rest.length) throw new Error('unexpected check argument: ' + rest[0]);
+  return renderCheck({
+    routes, project, selected, report,
+    getUnit: id => expandTree(locate(id,true), T),
+  });
 }
-
 
 // ---------- local image references ----------
 const LOCAL_IMAGE=/(^|[\/("'])([^\/("'\s]+\.(?:svg|png|jpe?g|webp|gif))(?=$|["')])/i;
@@ -545,133 +470,32 @@ function imageDir(){
   return join(file,'..',rel);
 }
 
-// ---------- assets ----------
-// CLI saves images as <sha256>.<ext>; give them names from their Figma layers so code stays readable.
-function assets(apply){
-  const names=new Map(); // filename -> layer name
-  // 本地图片引用（CLI --image-dir 改写后的相对路径）；远程链接不算
-  const fileOf=v=>{if(typeof v!=='string'||/https?:\/\//.test(v))return null;const m=v.match(LOCAL_IMAGE);return m?m[2]:null;};
-  const fillOwner=new Map();
-  const note=(v,name)=>{const f=fileOf(v);if(f&&name&&!names.has(f))names.set(f,name);};
-  const paramNames=new Map(); // template -> param -> layer name
-  const up=new Map();walk(ast.nodes,(n,d,p)=>{up.set(n,p);});for(const [,b] of bodies())walk([b],(n,d,p)=>{up.set(n,p);});
-  const GENERIC=/^(Frame|Group|Rectangle|Vector|Ellipse|Line|Union|Subtract|image|Mask group|形状|形状结合|蒙版|编组|路径|矩形|椭圆)[\s\d]*$/i;
-  const nm=(n,p)=>{for(let x=n,i=0;x&&i<6;x=i===0?p:up.get(x),i++)if(x.name&&!GENERIC.test(x.name))return x.name;return n.name;};
-  for(const [tn,t] of Object.entries(T))walk([t.body],(n,d,p)=>{
-    for(const [k,v] of Object.entries(n)){
-      if(v&&typeof v==='object'&&v.$param&&(k==='src'||k==='fills')){if(!paramNames.has(tn))paramNames.set(tn,{});paramNames.get(tn)[v.$param]=nm(n,p);}
+// ---------- images ----------
+// 节点 → 图片文件：src 和 fills 里的背景图都算；同一文件列出所有用到它的节点
+async function images(specs,sheet){
+  const roots=specs.length?specs.map(sp=>({spec:sp,node:expandTree(locate(sp,true),T)})):[{spec:'',node:{tag:'ROOT',children:ast.nodes.map(n=>expandTree(n,T))}}];
+  const fileOf=v=>{const m=String(v).match(/url\(\s*["']?([^"')]+)["']?\s*\)/);const u=(m?m[1]:String(v)).split(/[?#]/)[0];return /^https?:/.test(u)?'remote:'+shortImage(u):basename(decodeURIComponent(u));};
+  const uses=new Map();
+  for(const {spec,node} of roots)(function rec(n,path){
+    const add=v=>{if(typeof v!=='string'||!/\.(svg|png|jpe?g|webp|gif)|^https?:|url\(/i.test(v))return;const f=fileOf(v);if(!uses.has(f))uses.set(f,[]);uses.get(f).push(`${spec||'·'} ${path} "${short(n.name||n.tag,24)}" ${typeof n.width==='number'?n.width+'x'+n.height:''}`.trim());};
+    if(typeof n.src==='string')add(n.src);
+    for(const v of [n.fills].flat()){
+      const fill=typeof v==='string'&&Object.hasOwn(G,v)?style(v):v;
+      for(const layer of [fill].flat()){
+        if(typeof layer==='string')add(layer);
+        else if(layer&&typeof layer==='object'){add(layer.backgroundImage);add(layer.src);}
+      }
     }
-  });
-  const visit=(n,p)=>{
-    if(isRef(n)){const pn=paramNames.get(n.t)||{},t=T[n.t]||{};
-      for(const src of [n.args||{},t.params||{},...Object.values(t.variants||{})])for(const [k,v] of Object.entries(src)){if(pn[k])note(v,pn[k]);if(typeof v==='string'&&v in G)fillOwner.set(v,fillOwner.get(v)||pn[k]||t.body?.name);}
-      return;}
-    if(n.src)note(n.src,nm(n,p));
-    for(const k of ['fills','maskFills'])if(typeof n[k]==='string'&&!fillOwner.has(n[k]))fillOwner.set(n[k],nm(n,p)+(k==='maskFills'?' mask':''));
-  };
-  walk(ast.nodes,(n,d,p)=>{visit(n,p);});for(const [,b] of bodies())walk([b],(n,d,p)=>{visit(n,p);});
-  for(const [k,v] of Object.entries(G)){const s=JSON.stringify(v);const f=fileOf(s.replace(/\\"/g,'"'));if(f)note(f,fillOwner.get(k)||'image');}
-  // also any file referenced but unnamed
-  for(const ref of localImageRefs())if(!names.has(ref.file))names.set(ref.file,'image');
-  const slug=s=>{const seg=String(s).split('/').map(x=>x.trim()).filter(Boolean);
-    for(const part of [seg.at(-1),...seg.slice(0,-1).reverse()]){const clean=(part||'').toLowerCase().replace(/\b(frame|group|vector|rectangle|union|subtract|mask|layer)\b/g,' ').replace(/\b\d+\b/g,' ');
-      const ascii=clean.replace(/[^a-z0-9]+/g,'-').replace(/^[-\d]+|-+$/g,'');if(ascii.length>=2)return ascii.slice(0,40);
-      const cjk=clean.replace(/[^a-z0-9\u4e00-\u9fff]+/g,'-').replace(/^[-\d]+|-+$/g,'');if(/[\u4e00-\u9fff]/.test(cjk))return cjk.slice(0,24);}
-    return 'img';};
-  // locate the image directory from the first local reference
-  const dirOf=imageDir();
-  if(!dirOf){console.log('no local images (fetch with --image-dir first)');return;}
-  const read=f=>{try{return readFileSync(join(dirOf,f));}catch{return null;}};
-  // byte-identical downloads collapse into one file
-  const byHash=new Map(),dupOf=new Map();
-  for(const f of names.keys()){const b=read(f);if(!b)continue;const h=createHash('sha1').update(b).digest('hex');if(byHash.has(h))dupOf.set(f,byHash.get(h));else byHash.set(h,f);}
-  const info=f=>{
-    const b=read(f);if(!b||!f.endsWith('.svg'))return {};
-    const x=b.toString('utf8');
-    const photo=/<image\b/.test(x)||b.length>150000;
-    return {photo,...(photo?{}:plainShape(x)),broken:!balanced(x)};
-  };
-  const taken=new Map(),plan=[];
-  for(const [f,name] of names){
-    if(dupOf.has(f))continue;
-    const ext=f.split('.').pop(),meta=info(f),sl=slug(name);
-    // 旧版 CLI 用 URL 哈希命名；新版已按图层命名，保持原名
-    if(!/^[a-f0-9]{64}\./.test(f)){taken.set(f,f);plan.push([f,f,name,meta]);continue;}
-    let base=ext!=='svg'||meta.photo?(sl==='img'?'image':sl):(meta.shape?'shape-':/icon|logo/.test(sl)?'':'icon-')+sl;
-    let out=base+'.'+ext;if(taken.has(out))out=base+'-'+f.slice(0,4)+'.'+ext;taken.set(out,f);plan.push([f,out,name,meta]);
+    kids(n).forEach((c,i)=>rec(c,path==='.'?String(i):path+'/'+i));
+  })(node,'.');
+  for(const [f,list] of uses)console.log(`${f}  ← ${list.length>4?list.slice(0,4).join(' ; ')+` …共 ${list.length} 处`:list.join(' ; ')}`);
+  console.log(`\n${uses.size} 个文件`);
+  if(sheet){
+    const dir=imageDir();
+    const files=[...uses.keys()].filter(f=>!f.startsWith('remote:')).map(f=>dir?join(dir,f):null).filter(f=>f&&existsSync(f));
+    if(!files.length){console.log('没有本地文件：先用 melonbuild download-images 下载，再对下载后的 AST 运行');return;}
+    await contactSheet(files,sheet);console.log('素材总览图：'+sheet);
   }
-  const target=new Map(plan.map(([f,o])=>[f,o]));for(const [d,k] of dupOf)target.set(d,target.get(k));
-  const shapes=plan.filter(p=>p[3].shape),broken=plan.filter(p=>p[3].broken);
-  const pending=plan.filter(([f,o,,m])=>f!==o||m.broken).length+dupOf.size;
-  if(!apply||!pending){
-    for(const [f,o,n,m] of plan){if(f===o&&!m.shape&&!m.broken)continue;
-      console.log((f===o?o:f.slice(0,10)+'… → '+o)+'  ("'+short(n,32)+'")'+(m.shape?'  [plain shape: '+m.shape+' → CSS]':'')+(m.broken?'  [malformed SVG]':''));}
-    console.log(`${names.size} images, ${shapes.length} plain shapes (prefer CSS so states work)`+
-      (pending?`; ${pending} files need renaming / dedupe / repair (older CLI) — run with --apply`:''));
-    return;
-  }
-  let text=readFileSync(file,'utf8'),moved=0,fixed=0,removed=0;
-  for(const [f,o,,m] of plan){
-    const from=join(dirOf,f),to=join(dirOf,o);
-    if(existsSync(from)&&!existsSync(to)){renameSync(from,to);moved++;}
-    if(m.broken&&existsSync(to)){writeFileSync(to,repairSvg(readFileSync(to,'utf8')));fixed++;}
-  }
-  for(const d of dupOf.keys()){const p=join(dirOf,d);if(existsSync(p)){unlinkSync(p);removed++;}}
-  for(const [f,o] of target)text=text.split(f).join(o);
-  writeFileSync(file,text);
-  console.log(`renamed ${moved}, merged ${removed} duplicates, repaired ${fixed} malformed SVGs in ${dirOf}; AST rewritten`);
-  if(shapes.length)console.log(`plain shapes (likely button/card/tag backgrounds; prefer CSS so states work): ${shapes.map(p=>p[1]).join(', ')}`);
-}
-
-// 能直接用 CSS 画的图：只有一个图形、铺满整个画布（矩形 / 圆角矩形 / 椭圆），填充是纯色或渐变
-function plainShape(svg){
-  if(/<(filter|pattern|mask|clipPath|text|use)\b/.test(svg))return {};
-  const size=svg.match(/<svg[^>]*?\bwidth="([\d.]+)"[^>]*?\bheight="([\d.]+)"/);if(!size)return {};
-  const [W,H]=[+size[1],+size[2]];
-  const shapes=[...svg.matchAll(/<(rect|path|circle|ellipse|polygon|line|polyline)\b([^>]*)>/g)];
-  if(shapes.length!==1)return {};
-  const [,tag,attrs]=shapes[0];const a=k=>attrs.match(new RegExp('\\s'+k+'="([^"]*)"'))?.[1];
-  let box;
-  if(tag==='rect')box=[+(a('x')||0),+(a('y')||0),+(a('width')||0),+(a('height')||0)];
-  else if(tag==='circle'||tag==='ellipse'){const rx=+(a('r')||a('rx')||0),ry=+(a('r')||a('ry')||0);box=[+(a('cx')||0)-rx,+(a('cy')||0)-ry,2*rx,2*ry];}
-  else if(tag==='path')box=pathBox(a('d')||'');
-  if(!box||Math.abs(box[0])>1||Math.abs(box[1])>1||Math.abs(box[2]-W)>1||Math.abs(box[3]-H)>1)return {};
-  const fill=a('fill')||'';const opacity=a('fill-opacity')||a('opacity');
-  let paint;
-  if(/^#[0-9a-f]{3,8}$/i.test(fill)||/^(white|black)$/i.test(fill))paint=fill.toUpperCase()+(opacity?' @'+opacity:'');
-  else if(/^url\(#/.test(fill)&&/<(linear|radial)Gradient\b/.test(svg))paint='gradient';
-  else return {};
-  const outline=tag==='rect'?(a('rx')?`rounded r=${a('rx')}`:'rect'):tag==='path'?(/[CcQqAa]/.test(a('d')||'')?'rounded':'rect'):'ellipse';
-  return {shape:`${outline} ${paint}`};
-}
-function pathBox(d){
-  const tokens=d.match(/[a-zA-Z]|-?\d*\.?\d+(?:e-?\d+)?/g)||[];let i=0,cmd='',x=0,y=0,sx=0,sy=0;
-  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;const mark=()=>{minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);};
-  const num=()=>+tokens[i++];
-  const arity={M:2,L:2,T:2,H:1,V:1,C:6,S:4,Q:4,A:7,Z:0};
-  while(i<tokens.length){
-    if(/[a-zA-Z]/.test(tokens[i]))cmd=tokens[i++];
-    const C=cmd.toUpperCase(),rel=cmd!==C,n=arity[C];if(n===undefined)return null;
-    if(C==='Z'){x=sx;y=sy;mark();continue;}
-    const args=[];for(let k=0;k<n;k++){if(i>=tokens.length||/[a-zA-Z]/.test(tokens[i]))return null;args.push(num());}
-    if(C==='H')x=(rel?x:0)+args[0];else if(C==='V')y=(rel?y:0)+args[0];
-    else{const ex=args[n-2],ey=args[n-1];x=(rel?x:0)+ex;y=(rel?y:0)+ey;}
-    if(C==='M'){sx=x;sy=y;cmd=rel?'l':'L';}
-    mark();
-  }
-  return minX===Infinity?null:[minX,minY,maxX-minX,maxY-minY];
-}
-// Figma sometimes exports SVGs with unclosed <g> elements; browsers then refuse to render them.
-function balanced(x){const st=[];for(const m of x.matchAll(/<(\/?)([a-zA-Z][\w:-]*)[^>]*?(\/?)>/g)){if(m[0].startsWith('<?')||m[0].startsWith('<!'))continue;if(m[3])continue;if(m[1]){if(st.pop()!==m[2])return false;}else st.push(m[2]);}return st.length===0;}
-function repairSvg(x){
-  const st=[];let out='',last=0;
-  for(const m of x.matchAll(/<(\/?)([a-zA-Z][\w:-]*)[^>]*?(\/?)>/g)){
-    if(m[3])continue;
-    if(!m[1]){st.push(m[2]);continue;}
-    if(st.includes(m[2])){let close='';while(st.length&&st.at(-1)!==m[2])close+='</'+st.pop()+'>';st.pop();
-      out+=x.slice(last,m.index)+close;last=m.index;}
-  }
-  return out+x.slice(last);
 }
 
 // ---------- subset ----------
@@ -700,9 +524,10 @@ function subset(specs,out){
 // ---------- prune ----------
 // 生码完成后删掉代码里没有引用的图片（只动 AST 图片目录里的图片文件）
 function prune(dirs,apply){
-  const dir=imageDir();if(!dir)throw new Error('no local images in this AST');
+  const dir=imageDir();if(!dir)throw new Error('此 AST 没有本地素材');
+  const astPath=resolve(file);
   let code='';const exts=new Set(['.js','.jsx','.ts','.tsx','.vue','.svelte','.html','.css','.scss','.less','.json','.md','.mjs']);
-  const rd=p=>{let s;try{s=statSync(p);}catch{return;}
+  const rd=p=>{if(resolve(p)===astPath)return;let s;try{s=statSync(p);}catch{return;}
     if(s.isDirectory()){if(/^(node_modules|\.git|dist|build|\.next|\.melonbuild)$/.test(basename(p)))return;for(const f of readdirSync(p))rd(join(p,f));}
     else if(exts.has(extname(p))&&s.size<2e6)code+=readFileSync(p,'utf8')+'\n';};
   for(const d of dirs.length?dirs:['.'])rd(d);
@@ -711,22 +536,22 @@ function prune(dirs,apply){
   const files=readdirSync(dir).filter(f=>/\.(svg|png|jpe?g|webp|gif)$/i.test(f)&&ours.has(f));
   const unused=files.filter(f=>!code.includes(f)&&!code.includes(encodeURI(f)));
   const bytes=unused.reduce((s,f)=>s+statSync(join(dir,f)).size,0);
-  console.log(`${files.length-unused.length}/${files.length} images referenced by code; ${unused.length} unused (${(bytes/1e6).toFixed(1)}MB) in ${dir}`);
-  if(!apply){if(unused.length)console.log('  '+unused.slice(0,30).join('\n  ')+(unused.length>30?'\n  … +'+(unused.length-30):'')+'\nRun with --apply to delete them.');return;}
+  console.log(`${files.length-unused.length}/${files.length}  张素材已被代码引用，${unused.length} 张未引用（${(bytes/1e6).toFixed(1)} MB）。目录：${dir}`);
+  if(!apply){if(unused.length)console.log('  '+unused.slice(0,30).join('\n  ')+(unused.length>30?'\n  … +'+(unused.length-30):'')+'\n加 --apply 删除未引用的素材。');return;}
   for(const f of unused)unlinkSync(join(dir,f));
-  console.log(`deleted ${unused.length} files`);
+  console.log(`已删除 ${unused.length} 个文件`);
 }
 
 try{
   if(cmd==='outline')outline();
-  else if(cmd==='assets')assets(rest.includes('--apply'));
   else if(cmd==='subset'){const out=opt('-o');subset(rest,out);}
   else if(cmd==='prune'){const apply=rest.includes('--apply');prune(rest.filter(x=>x!=='--apply'),apply);}
   else if(cmd==='tokens')tokens();
   else if(cmd==='show'){const d=Number(opt('--depth','99'));const ex=rest.includes('--expand');const specs=rest.filter(x=>x!=='--expand');
-    if(!specs.length)throw new Error('show needs an id, template or path');show(specs.map(spec=>({spec,root:locate(spec)})),d,ex);}
+    if(!specs.length)throw new Error('show needs an id, template or path');show(specs.map(spec=>({spec,root:locate(spec,ex)})),d,ex);}
   else if(cmd==='diff'){if(rest.length<2)throw new Error('diff needs two ids');diff(rest[0],rest[1]);}
+  else if(cmd==='images'){const sheet=opt('--sheet');await images(rest,sheet);}
   else if(cmd==='texts'){const n=rest[0]?locate(rest[0]):{tag:'ROOT',children:ast.nodes};console.log([...new Set(texts(n))].join('\n'));}
-  else if(cmd==='check')check(rest);
+  else if(cmd==='check'){if(!(await check()).passed)process.exitCode=1;}
   else {console.log(USAGE);process.exit(1);}
 }catch(e){console.error('mb: '+e.message);process.exit(1);}

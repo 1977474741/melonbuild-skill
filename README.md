@@ -1,6 +1,6 @@
 # MelonBuild Skill
 
-Turn Figma designs into production-ready code in any AI coding agent: structured DOM, real flex layouts, components and state merging, following your project's own conventions.
+Implement the part of a Figma design you ask for, with high visual fidelity and production-quality code that follows your project’s conventions.
 
 Website: [melonbuild.com](https://www.melonbuild.com) · [中文说明](#中文)
 
@@ -28,6 +28,7 @@ Run the same command again to update. Options (pass them after `--`, e.g. `npm i
 | `--dir <path>` | Install into a specific skills folder |
 | `--list` | List supported agents and what was detected |
 | `--no-login` | Skip signing in |
+| `--playwright` | Pre-install the Playwright library for optional render checks |
 | `-y`, `--yes` | Don't ask for confirmation |
 | `--uninstall` | Remove the MelonBuild Skill from every location |
 
@@ -46,10 +47,10 @@ To add an agent to the installer, add one entry to [`src/agents.mjs`](src/agents
 Share a Figma link with your agent and describe what you need:
 
 ```text
-Use melonbuild to build this signup page: https://www.figma.com/design/FILEKEY/xxx?node-id=12-34
+Use melonbuild to implement the activity card in this design using the project’s existing styles: https://www.figma.com/design/FILEKEY/xxx?node-id=12-34
 ```
 
-Your agent fetches the structured design once through [`@melonbuild/cli`](https://www.npmjs.com/package/@melonbuild/cli), plans components and states, downloads only the images it needs and writes the code in your project's framework. Empty projects default to Vite + React + TypeScript + CSS Modules.
+Your agent uses [`@melonbuild/cli`](https://www.npmjs.com/package/@melonbuild/cli) to get the design structure, previews, and assets for the requested scope. It implements that scope in your project’s framework.
 
 ## Contents
 
@@ -60,7 +61,7 @@ Your agent fetches the structured design once through [`@melonbuild/cli`](https:
 
 ## 中文
 
-在任何 AI 编程工具里，把 Figma 设计稿做成可上线的代码。安装：
+用你常用的 AI 编程工具，高还原地实现你指定的 Figma 设计范围，代码按生产级质量交付。安装方式如下。
 
 ```sh
 npm init @melonbuild

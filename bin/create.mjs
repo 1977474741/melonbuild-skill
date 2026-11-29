@@ -8,11 +8,11 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline/promises';
 import {AGENTS} from '../src/agents.mjs';
-import {detect,install,plan,uninstall} from '../src/install.mjs';
+import {detect,ensurePlaywright,install,plan,uninstall} from '../src/install.mjs';
 
 const source=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const version=JSON.parse(readFileSync(join(source,'package.json'),'utf8')).version;
-const CLI_PACKAGE='@melonbuild/cli@0';
+const CLI_PACKAGE='@melonbuild/cli@^0.1.5';
 const zh=/^zh/i.test(process.env.LC_ALL||process.env.LC_MESSAGES||process.env.LANG||Intl.DateTimeFormat().resolvedOptions().locale||'');
 const M=zh?{
   title:`MelonBuild Skill ${version}`,
@@ -25,6 +25,7 @@ const M=zh?{
   --dir <目录>          装到指定的 skills 目录下
   --list                列出支持的工具及检测结果
   --no-login            跳过登录
+  --playwright          按需预装渲染检查用的 Playwright 库
   -y, --yes             不询问，直接安装
   --uninstall           从所有位置移除 MelonBuild Skill（加 --project 同时清理当前项目）
   -h, --help            显示帮助`,
@@ -37,8 +38,10 @@ const M=zh?{
   checking:'正在检查 MelonBuild 登录状态…',signedIn:name=>`已登录：${name}`,loginAsk:'现在用 Figma 账号登录 MelonBuild？(Y/n) ',
   loginLater:'稍后可运行：npx -y @melonbuild/cli login',cliFailed:'无法运行 MelonBuild 命令行工具，请检查网络后重试：npx -y @melonbuild/cli login',
   done:'完成！重启你的 AI 工具，然后发送 Figma 链接，例如：',
-  prompt:'用 melonbuild 把这个设计稿实现成可上线的页面：https://www.figma.com/design/FILEKEY/xxx?node-id=12-34',
+  prompt:'用 melonbuild 实现这份设计里的活动卡片，沿用项目现有样式：https://www.figma.com/design/FILEKEY/xxx?node-id=12-34',
   docs:'使用指南：https://www.melonbuild.com/zh/docs',
+  pwInstalling:'正在安装渲染检查用的 Playwright 库（十几 MB，只需一次）…',pwReady:'本机已有 Playwright，渲染检查直接使用',pwInstalled:'Playwright 库已安装。浏览器内核不预装：检查时优先用本机的 Chrome / Edge',
+  pwFailed:'Playwright 库安装失败，不影响使用：第一次运行渲染检查时会再装',
   removed:n=>n?`已移除 ${n} 处 MelonBuild Skill：`:'没有找到已安装的 MelonBuild Skill。',
 }:{
   title:`MelonBuild Skill ${version}`,
@@ -51,6 +54,7 @@ const M=zh?{
   --dir <path>          Install into this skills directory
   --list                List supported agents and what was detected
   --no-login            Skip signing in
+  --playwright          Pre-install the Playwright library for optional render checks
   -y, --yes             Don't ask for confirmation
   --uninstall           Remove the MelonBuild Skill everywhere (add --project to include this project)
   -h, --help            Show this help`,
@@ -63,17 +67,19 @@ const M=zh?{
   checking:'Checking your MelonBuild sign-in…',signedIn:name=>`Signed in as ${name}`,loginAsk:'Sign in to MelonBuild with Figma now? (Y/n) ',
   loginLater:'You can sign in later: npx -y @melonbuild/cli login',cliFailed:'Could not run the MelonBuild command-line tool. Check your network, then run: npx -y @melonbuild/cli login',
   done:'Done! Restart your AI agent, then share a Figma link, for example:',
-  prompt:'Use melonbuild to build this design as production-ready code: https://www.figma.com/design/FILEKEY/xxx?node-id=12-34',
+  prompt:'Use melonbuild to implement the activity card in this design using the project’s existing styles: https://www.figma.com/design/FILEKEY/xxx?node-id=12-34',
   docs:'Guide: https://www.melonbuild.com/docs',
+  pwInstalling:'Installing the Playwright library for render checks (about 14 MB, once)…',pwReady:'Playwright found on this computer; render checks will use it',pwInstalled:'Playwright library installed. No browser is downloaded: checks use your installed Chrome / Edge first',
+  pwFailed:'Could not install the Playwright library. Nothing breaks: the first render check will install it',
   removed:n=>n?`Removed the MelonBuild Skill from ${n} location${n===1?'':'s'}:`:'No installed MelonBuild Skill found.',
 };
 
 function parse(argv) {
-  const o={project:false,all:false,list:false,login:true,yes:false,uninstall:false,help:false,agents:null,dir:null};
+  const o={project:false,all:false,list:false,login:true,playwright:false,yes:false,uninstall:false,help:false,agents:null,dir:null};
   for(let i=0;i<argv.length;i++) {
     const a=argv[i];
     if(a==='--project')o.project=true;else if(a==='--all')o.all=true;else if(a==='--list')o.list=true;
-    else if(a==='--no-login')o.login=false;else if(a==='-y'||a==='--yes')o.yes=true;else if(a==='--uninstall')o.uninstall=true;
+    else if(a==='--no-login')o.login=false;else if(a==='--playwright')o.playwright=true;else if(a==='--no-playwright')o.playwright=false;else if(a==='-y'||a==='--yes')o.yes=true;else if(a==='--uninstall')o.uninstall=true;
     else if(a==='-h'||a==='--help')o.help=true;
     else if(a==='--agents'||a.startsWith('--agents=')){o.agents=(a.includes('=')?a.split('=')[1]:argv[++i]??'').split(',').map(s=>s.trim()).filter(Boolean);}
     else if(a==='--dir'||a.startsWith('--dir=')){o.dir=a.includes('=')?a.split('=')[1]:argv[++i];}
@@ -92,7 +98,9 @@ const home=(p)=>p.startsWith(homedir())?'~'+p.slice(homedir().length):p;
 function cli(args,stdio) {
   const win=process.platform==='win32';
   const local=spawnSync(win?'melonbuild.cmd':'melonbuild',['--version'],{encoding:'utf8',shell:win});
-  const [cmd,base]=local.status===0?[win?'melonbuild.cmd':'melonbuild',[]]:[win?'npx.cmd':'npx',['-y',CLI_PACKAGE]];
+  const installed=local.stdout?.trim().match(/^(\d+)\.(\d+)\.(\d+)$/)?.slice(1).map(Number);
+  const compatible=installed&&(installed[0]>0||installed[1]>1||installed[1]===1&&installed[2]>=5);
+  const [cmd,base]=local.status===0&&compatible?[win?'melonbuild.cmd':'melonbuild',[]]:[win?'npx.cmd':'npx',['-y',CLI_PACKAGE]];
   return spawnSync(cmd,[...base,...args],{stdio,encoding:'utf8',shell:win});
 }
 async function signIn(yes) {
@@ -137,6 +145,10 @@ async function main() {
   console.log('');
   for(const r of results)console.log(`  ${r.status==='skipped'?'!':'✓'} ${home(r.dest)} — ${M[r.status]}${r.reason==='exists'?' ('+M.exists+')':r.reason?' ('+r.reason+')':''}`);
   if(results.every(r=>r.status==='skipped')){process.exitCode=1;return;}
+  if(o.playwright) {
+    const state=ensurePlaywright(ctx,undefined,()=>console.log('\n'+M.pwInstalling));
+    console.log((state==='ready'?'\n':'')+(state==='ready'?M.pwReady:state==='installed'?M.pwInstalled:M.pwFailed));
+  }
   if(o.login)await signIn(o.yes);
   console.log('\n'+M.done+'\n\n  '+M.prompt+'\n\n'+M.docs);
 }
