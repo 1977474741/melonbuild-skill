@@ -39,6 +39,7 @@ export const AGENTS=[
   {id:'continue',name:'Continue',region:'intl',skills:'~/.continue/skills',project:'.continue/skills',shared:false,detect:{dirs:['~/.continue'],bins:['cn']}},
   {id:'crush',name:'Crush',region:'intl',skills:'$XDG_CONFIG_HOME/crush/skills',win32:'%LOCALAPPDATA%/crush/skills',project:'.crush/skills',shared:true,detect:{dirs:['$XDG_CONFIG_HOME/crush'],bins:['crush']}},
   {id:'trae',name:'Trae',region:'intl',skills:'~/.trae/skills',project:'.trae/skills',shared:false,detect:{dirs:['~/.trae'],bins:['trae'],apps:['/Applications/Trae.app']}},
+  {id:'deepseek',name:'DeepSeek (DSH)',region:'cn',skills:'~/.dsh/skills',project:'.dsh/skills',shared:true,env:'DSH_HOME',detect:{dirs:['~/.dsh'],bins:['dsh'],apps:['/Applications/DeepSeek.app']}},
   {id:'qoder',name:'Qoder',region:'cn',skills:'~/.qoder/skills',project:'.qoder/skills',shared:false,detect:{dirs:['~/.qoder'],bins:['qodercli','qoder'],apps:['/Applications/Qoder.app']}},
   {id:'qoder-cn',name:'Qoder CN',region:'cn',skills:'~/.qoder-cn/skills',project:'.qoder/skills',shared:false,detect:{dirs:['~/.qoder-cn']}},
   {id:'trae-cn',name:'Trae CN',region:'cn',skills:'~/.trae-cn/skills',project:'.trae/skills',shared:false,detect:{dirs:['~/.trae-cn'],bins:['trae-cn'],apps:['/Applications/Trae CN.app']}},
