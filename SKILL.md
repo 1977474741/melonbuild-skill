@@ -2,7 +2,7 @@
 name: melonbuild
 description: 在用户指定的范围内，高还原、按生产级质量实现 Figma 设计，沿用现有项目约定。适用于用户要求用 Figma 稿实现或修改图层、组件、页面、状态或流程，或分析设计的结构与交互时。通过 @melonbuild/cli 获取结构、预览和素材，以 scripts/mb.mjs 按需查询。Use when the user asks to implement, update, or analyze a Figma design.
 metadata:
-  version: 0.3.0
+  version: 0.3.1
 ---
 
 # MelonBuild：按需实现 Figma 设计
