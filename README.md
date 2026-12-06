@@ -1,8 +1,24 @@
 # MelonBuild Skill
 
-Implement the part of a Figma design you ask for, with high visual fidelity and production-quality code that follows your project’s conventions.
+From Figma to production UI — convert single components, large Figma files, or full multi-screen canvases into high-fidelity UI and interactive production apps.
 
-Website: [melonbuild.com](https://www.melonbuild.com) · [中文说明](#中文)
+Website: [melonbuild.com](https://www.melonbuild.com) · [Quick Start](https://www.melonbuild.com/docs) · [中文说明](#中文)
+
+## Examples
+
+Real multi-screen Figma canvases converted directly into interactive apps with MelonBuild:
+
+### 1. Shiwu Store — [Open Live Interactive Preview →](https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-1/r6-melonbuild/#/home)
+
+| Figma Design | Generated with MelonBuild |
+| :---: | :---: |
+| <img src="https://www.melonbuild.com/cases/shiwu/home-figma.webp" alt="Shiwu Store Figma design" width="280" /> | <a href="https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-1/r6-melonbuild/#/home"><img src="https://www.melonbuild.com/cases/shiwu/home-melonbuild.webp" alt="Shiwu Store generated with MelonBuild" width="280" /></a> |
+
+### 2. Kaojin Dating App (nonstandard Figma file) — [Open Live Interactive Preview →](https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-2/claude-r7-stable/?mock=pinned)
+
+| Figma Design | Generated with MelonBuild |
+| :---: | :---: |
+| <img src="https://www.melonbuild.com/cases/dating-r7/dating-figma.webp" alt="Kaojin Dating App Figma design" width="280" /> | <a href="https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-2/claude-r7-stable/?mock=pinned"><img src="https://www.melonbuild.com/cases/dating-r7/dating-melonbuild.webp" alt="Kaojin Dating App generated with MelonBuild" width="280" /></a> |
 
 ## Install
 
@@ -54,14 +70,16 @@ Your agent uses [`@melonbuild/cli`](https://www.npmjs.com/package/@melonbuild/cl
 
 ## Contents
 
-- `SKILL.md` — how the agent works and the rules it must follow
-- `references/` — AST structure and how style fields map to CSS
-- `scripts/mb.mjs` — zero-dependency tool for querying the AST in small slices
+- `skills/melonbuild/SKILL.md` — how the agent works and the rules it must follow
+- `skills/melonbuild/references/` — AST structure and how style fields map to CSS
+- `skills/melonbuild/scripts/mb.mjs` — zero-dependency tool for querying the AST in small slices
 - `bin/create.mjs`, `src/` — the installer
 
 ## 中文
 
-用你常用的 AI 编程工具，高还原地实现你指定的 Figma 设计范围，代码按生产级质量交付。安装方式如下。
+用你常用的 AI 编程工具，支持单个组件、大稿与整张多屏画布，高还原生成生产级代码与可交互应用。
+
+- 在线交互预览：[拾物商城](https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-1/r6-melonbuild/#/home) · [靠近 · 约会应用（不规范设计稿）](https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-2/claude-r7-stable/?mock=pinned)
 
 ```sh
 npm init @melonbuild
