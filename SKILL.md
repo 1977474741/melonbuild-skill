@@ -5,35 +5,36 @@ metadata:
   version: 0.3.1
 ---
 
-# MelonBuild：按需实现 Figma 设计
+# MelonBuild: Implement Figma Designs on Demand
 
-**范围以用户请求为准。** 用户只要求一个组件、局部界面或某项改动时，就在这部分交付。把范围内有依据的内容和状态完整、高还原地做出来，在此基础上尽量快。
+**Scope follows the user's request.** If the user asks for a single component, a partial view, or a specific change, deliver only that part. Implement every supported detail and state within scope completely and with high visual fidelity, while staying fast.
 
-**生产级质量适用于这次改动。** 代码要可用、可维护、符合项目约定。未知的业务行为以现有项目或用户说明为依据；缺少会影响交付的关键信息时，指出具体缺口。
+**Production quality applies to this change.** Code must work, stay maintainable, and follow the project's conventions. Base unknown business logic on the existing codebase or the user's instructions; when missing details would block delivery, call out the exact gaps.
 
-MelonBuild 给你两样东西：**设计稿图**（整张画布的总览图和每一帧的图），让你看到设计稿长什么样；**AST**，给你精确的结构、样式和原始素材。
+MelonBuild gives you two inputs: **design images** (a full-canvas overview plus per-frame previews) so you can see what the design looks like, and an **AST** with exact structure, styles, and exported assets.
 
-两条硬规则：
-1. **AST 只通过 `MB` 查询**，不直接读原文件（动辄几百 KB）。
-2. **图片和图标用 AST 给的原文件**，不用图标库或字符替代。
+Two hard rules:
+1. **Query the AST only through `MB`** — never read the raw AST file directly (it can be hundreds of KB).
+2. **Use the original image and icon files from the AST** — never substitute icon libraries or characters.
 
-下文的 `MB` 指脚本路径 `<skill目录>/scripts/mb.mjs`。`prepare` 需要 CLI 0.1.5 或更新版本。本机缺少兼容版本时用 `npx -y @melonbuild/cli@^0.1.5 …`。与用户沟通时使用用户的语言。
+Below, `MB` refers to `<skill-dir>/scripts/mb.mjs`. `prepare` requires CLI 0.1.5 or later. If a compatible version is not installed locally, use `npx -y @melonbuild/cli@^0.1.5 …`. Respond in the user's language.
 
-## 只要一份静态 HTML 时
-
-```bash
-melonbuild node-html "<Figma链接>" -q -o <文件名>.html --image-dir ./images
-```
-
-## 准备设计资料
+## When Only Static HTML Is Needed
 
 ```bash
-melonbuild prepare "<Figma链接>"
-melonbuild prepare "<Figma链接>" --frames 1:608,1:3380 --image-dir <项目资源目录>
+melonbuild node-html "<Figma URL>" -q -o <filename>.html --image-dir ./images
 ```
 
-- 第一条返回总览和帧目录。链接指向单帧时直接准备该帧。任务覆盖整稿时用 `--all`。
-- 第二条复用本地 AST 和总览，准备所选帧和素材。输出 JSON 的 `frames[].preview` 是帧图，`imageMap` 是节点到本地素材的索引，`ast` 是查询路径。设计改动后加 `--force-refresh`。
-- 如果提示未登录，请用户在终端运行 `melonbuild login`。退出码 3 是额度或体积超限，把原因和订阅链接告诉用户。
+## Prepare Design Data
 
-`node MB show <ast> <id或组件…> [--depth N] [--expand]` 读结构和样式；`node MB diff <ast> <A> <B>` 看两帧的差异。需要查询范围外的帧时用 `sourceAst`。字段说明见 [AST 结构](references/ast.md) 和 [样式参考](references/fidelity.md)。
+```bash
+melonbuild prepare "<Figma URL>"
+melonbuild prepare "<Figma URL>" --frames 1:608,1:3380 --image-dir <project-assets-dir>
+```
+
+- The first command returns the canvas overview and frame catalog. When the URL points to a single frame, it prepares that frame directly. Pass `--all` when the task covers the entire canvas.
+- The second command reuses the local AST and overview to prepare the selected frames and assets. In the output JSON, `frames[].preview` is the frame image, `imageMap` maps node IDs to local asset files, and `ast` is the AST query path. Pass `--force-refresh` after the design changes.
+- If login is required, ask the user to run `melonbuild login` in their terminal. Exit code `3` means a quota or size limit was exceeded — report the reason and subscription link to the user.
+
+Use `node MB show <ast> <id-or-component…> [--depth N] [--expand]` to inspect structure and styles, and `node MB diff <ast> <A> <B>` to compare two frames. Use `sourceAst` when querying frames outside the prepared subset. See [AST Structure](references/ast.md) and [Style Reference](references/fidelity.md) for field details.
+
