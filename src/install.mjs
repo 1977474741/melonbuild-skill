@@ -1,6 +1,6 @@
 import {cpSync,existsSync,mkdirSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {delimiter,dirname,join,resolve} from 'node:path';
-import {findPlaywright,playwrightCache as cacheOf} from '../scripts/render-check.mjs';
+import {findPlaywright,playwrightCache as cacheOf} from '../skills/melonbuild/scripts/render-check.mjs';
 import {spawnSync} from 'node:child_process';
 import {AGENTS,SHARED} from './agents.mjs';
 
@@ -89,6 +89,7 @@ export function installedVersion(dir) {
  * @returns {{dir:string,agents:string[],status:'installed'|'updated'|'skipped',reason?:string}[]}
  */
 export function install(targets,source) {
+  const skillSource=existsSync(join(source,'SKILL.md'))?source:join(source,'skills',SKILL_NAME);
   return targets.map(t=>{
     const dest=join(t.dir,SKILL_NAME);
     try {
@@ -99,7 +100,7 @@ export function install(targets,source) {
         status='updated';
       }
       mkdirSync(dest,{recursive:true});
-      for(const f of SKILL_FILES)cpSync(join(source,f),join(dest,f),{recursive:true});
+      for(const f of SKILL_FILES)cpSync(join(skillSource,f),join(dest,f),{recursive:true});
       return {...t,dest,status};
     }catch(e){return {...t,dest,status:'skipped',reason:e?.code??'error'};}
   });

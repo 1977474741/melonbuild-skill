@@ -9,9 +9,7 @@
   "files": [
     "bin",
     "src",
-    "SKILL.md",
-    "references",
-    "scripts",
+    "skills/melonbuild",
     "README.md",
     "LICENSE"
   ],

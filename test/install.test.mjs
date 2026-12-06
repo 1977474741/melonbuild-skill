@@ -86,7 +86,7 @@ test('installs, updates in place, never overwrites a foreign folder, and uninsta
 });
 
 test('the installed Skill points agents at @melonbuild/cli and carries its version',async()=>{
-  const skill=await readFile(join(root,'SKILL.md'),'utf8');
+  const skill=await readFile(join(root,'skills','melonbuild','SKILL.md'),'utf8');
   const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
   assert.match(skill,/^name: melonbuild$/m);
   assert.match(skill,new RegExp('^  version: '+pkg.version.replace(/\./g,'\\.')+'$','m'));
@@ -131,7 +131,7 @@ test('预装 Playwright 库：已有就跳过，没有就装进缓存目录，�
 });
 
 test('playwright 命令能找到就用它所属的包；不是 npm 包的同名命令跳过',async()=>{
-  const {findPlaywright}=await import('../scripts/render-check.mjs');
+  const {findPlaywright}=await import('../skills/melonbuild/scripts/render-check.mjs');
   const {symlinkSync}=await import('node:fs');
   const s=await sandbox();
   try {
