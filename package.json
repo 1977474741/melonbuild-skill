@@ -33,7 +33,7 @@
   "homepage": "https://www.melonbuild.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/1977474741/melonbuild-skill.git"
+    "url": "git+https://github.com/melonbuild/skill.git"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
