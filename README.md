@@ -10,15 +10,15 @@ Real multi-screen Figma canvases converted directly into interactive apps with M
 
 ### 1. Shiwu Store — [Open Live Interactive Preview →](https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-1/r6-melonbuild/#/home)
 
-| Figma Design | Generated with MelonBuild |
+| Full Figma Canvas | Generated Interactive App |
 | :---: | :---: |
-| <img src="https://www.melonbuild.com/cases/shiwu/home-figma.webp" alt="Shiwu Store Figma design" width="280" /> | <a href="https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-1/r6-melonbuild/#/home"><img src="https://www.melonbuild.com/cases/shiwu/home-melonbuild.webp" alt="Shiwu Store generated with MelonBuild" width="280" /></a> |
+| <img src="https://www.melonbuild.com/cases/canvases/shiwu-preview.webp" alt="Shiwu Store full Figma canvas" width="280" /> | <a href="https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-1/r6-melonbuild/#/home"><img src="https://www.melonbuild.com/cases/shiwu/home-melonbuild.webp" alt="Shiwu Store generated with MelonBuild" width="280" /></a> |
 
 ### 2. Kaojin Dating App (nonstandard Figma file) — [Open Live Interactive Preview →](https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-2/claude-r7-stable/?mock=pinned)
 
-| Figma Design | Generated with MelonBuild |
+| Full Figma Canvas | Generated Interactive App |
 | :---: | :---: |
-| <img src="https://www.melonbuild.com/cases/dating-r7/dating-figma.webp" alt="Kaojin Dating App Figma design" width="280" /> | <a href="https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-2/claude-r7-stable/?mock=pinned"><img src="https://www.melonbuild.com/cases/dating-r7/dating-melonbuild.webp" alt="Kaojin Dating App generated with MelonBuild" width="280" /></a> |
+| <img src="https://www.melonbuild.com/cases/canvases/dating-preview.webp" alt="Kaojin Dating App full Figma canvas" width="480" /> | <a href="https://www.melonbuild.com/bench-5aba3c7e1dd53bb9/design-2/claude-r7-stable/?mock=pinned"><img src="https://www.melonbuild.com/cases/dating-r7/dating-melonbuild.webp" alt="Kaojin Dating App generated with MelonBuild" width="240" /></a> |
 
 ## Install
 
